@@ -252,6 +252,43 @@ if (process.env.CORS_ORIGIN) {
 // 25mb: o módulo Institucional grava a logo como data URL dentro do JSON.
 app.use(express.json({ limit: '25mb' }))
 
+/* Consulta de CNPJ em fonte pública oficial (BrasilAPI, que espelha os
+   dados abertos da Receita Federal). Feita pelo backend para evitar
+   problemas de CORS e centralizar o acesso. Apenas dados de pessoa
+   jurídica — situação cadastral, atividade e quadro societário público. */
+app.get('/api/prospeccao/cnpj/:cnpj', async (req, res) => {
+  const cnpj = String(req.params.cnpj || '').replace(/\D/g, '')
+  if (cnpj.length !== 14) return res.status(400).json({ error: 'CNPJ deve ter 14 dígitos.' })
+  try {
+    const resposta = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`)
+    if (resposta.status === 404) return res.status(404).json({ error: 'CNPJ não encontrado na base pública.' })
+    if (!resposta.ok) return res.status(502).json({ error: 'Falha ao consultar a base pública de CNPJ.' })
+    const d = await resposta.json()
+    res.json({
+      cnpj: d.cnpj,
+      razaoSocial: d.razao_social || '',
+      nomeFantasia: d.nome_fantasia || '',
+      situacao: d.descricao_situacao_cadastral || '',
+      dataAbertura: d.data_inicio_atividade || '',
+      naturezaJuridica: d.natureza_juridica || '',
+      atividadePrincipal: d.cnae_fiscal_descricao || '',
+      porte: d.porte || '',
+      logradouro: [d.logradouro, d.numero, d.complemento].filter(Boolean).join(', '),
+      bairro: d.bairro || '',
+      municipio: d.municipio || '',
+      uf: d.uf || '',
+      cep: d.cep || '',
+      email: d.email || '',
+      telefone: [d.ddd_telefone_1, d.ddd_telefone_2].filter(Boolean).join(' / '),
+      socios: Array.isArray(d.qsa) ? d.qsa.map((s) => ({ nome: s.nome_socio || '', qualificacao: s.qualificacao_socio || '' })) : [],
+      fonte: 'BrasilAPI / Receita Federal (dados públicos)',
+      consultadoEm: new Date().toISOString(),
+    })
+  } catch (error) {
+    res.status(502).json({ error: `Erro ao consultar CNPJ: ${error.message}` })
+  }
+})
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'ong-platform-backend' })
 })
