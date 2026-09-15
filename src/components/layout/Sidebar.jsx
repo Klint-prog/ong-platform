@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Users, Heart, DollarSign,
   FolderKanban, Bell, Settings, LogOut, Leaf, ScanLine,
   Building2, FileText, HandCoins, BarChart3, UsersRound,
-  PanelLeftClose, PanelLeftOpen, Telescope } from 'lucide-react'
+  PanelLeftClose, PanelLeftOpen, Telescope, Radar } from 'lucide-react'
 import { loadInstitucional } from '../../pages/institucional/institucionalStorage'
 import { usuarioPode } from '../../services/authPermissions'
 
@@ -30,6 +30,7 @@ const NAV = [
       { to: '/financeiro', label: 'Financeiro', icon: DollarSign, mod: 'mod-financeiro', modulo: 'financeiro' },
       { to: '/captacao', label: 'Captação', icon: HandCoins, mod: 'mod-captacao', modulo: 'captacao' },
       { to: '/prospeccao', label: 'Prospecção', icon: Telescope, mod: 'mod-captacao', modulo: 'prospeccao' },
+      { to: '/editais', label: 'Monitor de Editais', icon: Radar, mod: 'mod-captacao', modulo: 'editais' },
       { to: '/relatorios', label: 'Relatórios', icon: BarChart3, mod: 'mod-relatorios', modulo: 'relatorios' },
       { to: '/notas-paulista', label: 'Notas Paulista', icon: ScanLine, mod: 'mod-financeiro', modulo: 'notasPaulista' },
     ],

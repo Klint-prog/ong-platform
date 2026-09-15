@@ -17,6 +17,7 @@ import BeneficiarioCadastroPage from './pages/beneficiarios/BeneficiarioCadastro
 import Documentos from './pages/documentos/Documentos'
 import Captacao from './pages/captacao/Captacao'
 import Prospeccao from './pages/prospeccao/Prospeccao'
+import MonitorEditais from './pages/editais/MonitorEditais'
 import NovaOportunidadePage from './pages/captacao/NovaOportunidadePage'
 import DossieOportunidadePage from './pages/captacao/DossieOportunidadePage'
 import Relatorios from './pages/relatorios/Relatorios'
@@ -170,6 +171,7 @@ function AppShell({ user, onLogout, onUserUpdate }) {
           <Route path="/usuarios" element={<ProtectedRoute user={user}><Usuarios /></ProtectedRoute>} />
           <Route path="/notas-paulista" element={<ProtectedRoute user={user}><NotasPaulista /></ProtectedRoute>} />
           <Route path="/prospeccao" element={<ProtectedRoute user={user}><Prospeccao /></ProtectedRoute>} />
+          <Route path="/editais" element={<ProtectedRoute user={user}><MonitorEditais /></ProtectedRoute>} />
           <Route path="/configuracoes" element={<ProtectedRoute user={user}><Configuracoes /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to={primeiroPathPermitido(user)} replace />} />
         </Routes>

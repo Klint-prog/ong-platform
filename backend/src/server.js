@@ -8,6 +8,8 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { fileURLToPath } from 'url'
 import pg from 'pg'
+import Parser from 'rss-parser'
+import cron from 'node-cron'
 
 const { Pool } = pg
 const execFileAsync = promisify(execFile)
@@ -94,6 +96,37 @@ async function initDb() {
       tags JSONB DEFAULT '[]'::jsonb,
       criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `)
+
+  // Monitor de editais: fontes cadastradas e achados detectados
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS edital_fonte (
+      id TEXT PRIMARY KEY,
+      nome TEXT NOT NULL,
+      url TEXT NOT NULL,
+      tipo TEXT NOT NULL DEFAULT 'PAGINA',
+      palavras_chave TEXT NOT NULL DEFAULT '',
+      ativa BOOLEAN NOT NULL DEFAULT TRUE,
+      ultimo_hash TEXT DEFAULT '',
+      ultima_verificacao TIMESTAMPTZ,
+      ultimo_status TEXT DEFAULT '',
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS edital_achado (
+      id TEXT PRIMARY KEY,
+      fonte_id TEXT NOT NULL,
+      fonte_nome TEXT NOT NULL DEFAULT '',
+      titulo TEXT NOT NULL DEFAULT '',
+      link TEXT DEFAULT '',
+      resumo TEXT DEFAULT '',
+      publicado_em TIMESTAMPTZ,
+      detectado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      lido BOOLEAN NOT NULL DEFAULT FALSE,
+      arquivado BOOLEAN NOT NULL DEFAULT FALSE,
+      chave_unica TEXT UNIQUE
     );
   `)
 
@@ -287,6 +320,221 @@ app.get('/api/prospeccao/cnpj/:cnpj', async (req, res) => {
   } catch (error) {
     res.status(502).json({ error: `Erro ao consultar CNPJ: ${error.message}` })
   }
+})
+
+/* ================================================================
+   Monitor de editais: acompanha fontes (RSS ou páginas web) e avisa
+   sobre conteúdo novo com palavras-chave de interesse. Combina:
+   - RSS: lê o feed e compara itens por link/título (preciso)
+   - PÁGINA: baixa o HTML, extrai texto e compara por hash (abrangente)
+   ================================================================ */
+
+const rssParser = new Parser({ timeout: 15000 })
+
+function novoIdEdital(prefixo) {
+  return `${prefixo}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
+}
+
+function baterPalavrasChave(texto, palavrasChave) {
+  const termos = String(palavrasChave || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
+  if (!termos.length) return true // sem filtro = aceita tudo
+  const alvo = String(texto || '').toLowerCase()
+  return termos.some((t) => alvo.includes(t))
+}
+
+function extrairTextoHtml(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+async function registrarAchado({ fonteId, fonteNome, titulo, link, resumo, publicadoEm }) {
+  const chaveUnica = crypto.createHash('sha256').update(`${fonteId}::${link || titulo}`).digest('hex')
+  try {
+    const { rowCount } = await pool.query(
+      `INSERT INTO edital_achado (id, fonte_id, fonte_nome, titulo, link, resumo, publicado_em, chave_unica)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (chave_unica) DO NOTHING`,
+      [novoIdEdital('achado'), fonteId, fonteNome, titulo.slice(0, 500), link || '', String(resumo || '').slice(0, 1000), publicadoEm || null, chaveUnica],
+    )
+    return rowCount > 0
+  } catch {
+    return false
+  }
+}
+
+async function verificarFonte(fonte) {
+  let novos = 0
+  let status = 'ok'
+  try {
+    if (fonte.tipo === 'RSS') {
+      const feed = await rssParser.parseURL(fonte.url)
+      for (const item of (feed.items || []).slice(0, 30)) {
+        const texto = `${item.title || ''} ${item.contentSnippet || item.content || ''}`
+        if (!baterPalavrasChave(texto, fonte.palavras_chave)) continue
+        const inserido = await registrarAchado({
+          fonteId: fonte.id,
+          fonteNome: fonte.nome,
+          titulo: item.title || '(sem título)',
+          link: item.link || '',
+          resumo: item.contentSnippet || '',
+          publicadoEm: item.isoDate || null,
+        })
+        if (inserido) novos += 1
+      }
+    } else {
+      const resposta = await fetch(fonte.url, { headers: { 'User-Agent': 'ONG-Platform-Monitor/1.0' }, signal: AbortSignal.timeout(15000) })
+      if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`)
+      const html = await resposta.text()
+      const texto = extrairTextoHtml(html)
+      const hash = crypto.createHash('sha256').update(texto).digest('hex')
+
+      if (fonte.ultimo_hash && fonte.ultimo_hash !== hash && baterPalavrasChave(texto, fonte.palavras_chave)) {
+        const inserido = await registrarAchado({
+          fonteId: fonte.id,
+          fonteNome: fonte.nome,
+          titulo: `Conteúdo novo em ${fonte.nome}`,
+          link: fonte.url,
+          resumo: 'A página monitorada mudou e contém termos de interesse. Abra o link para conferir a novidade.',
+          publicadoEm: new Date().toISOString(),
+        })
+        if (inserido) novos += 1
+      }
+      await pool.query('UPDATE edital_fonte SET ultimo_hash = $1 WHERE id = $2', [hash, fonte.id])
+    }
+  } catch (error) {
+    status = `erro: ${error.message}`
+  }
+  await pool.query('UPDATE edital_fonte SET ultima_verificacao = NOW(), ultimo_status = $1 WHERE id = $2', [status, fonte.id])
+  return { novos, status }
+}
+
+async function verificarTodasFontes() {
+  const { rows } = await pool.query('SELECT * FROM edital_fonte WHERE ativa = TRUE')
+  let totalNovos = 0
+  for (const fonte of rows) {
+    const r = await verificarFonte(fonte)
+    totalNovos += r.novos
+  }
+  return { fontes: rows.length, novos: totalNovos }
+}
+
+app.get('/api/editais/fontes', async (_req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT * FROM edital_fonte ORDER BY criado_em DESC')
+    res.json(rows)
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+app.post('/api/editais/fontes', async (req, res) => {
+  try {
+    const b = req.body || {}
+    if (!b.nome || !b.url) return res.status(400).json({ error: 'Nome e URL são obrigatórios.' })
+    const id = novoIdEdital('fonte')
+    await pool.query(
+      `INSERT INTO edital_fonte (id, nome, url, tipo, palavras_chave, ativa)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, String(b.nome), String(b.url), b.tipo === 'RSS' ? 'RSS' : 'PAGINA', String(b.palavrasChave || ''), b.ativa !== false],
+    )
+    const { rows } = await pool.query('SELECT * FROM edital_fonte WHERE id = $1', [id])
+    res.json(rows[0])
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+app.put('/api/editais/fontes/:id', async (req, res) => {
+  try {
+    const b = req.body || {}
+    await pool.query(
+      `UPDATE edital_fonte SET nome=$1, url=$2, tipo=$3, palavras_chave=$4, ativa=$5 WHERE id=$6`,
+      [String(b.nome), String(b.url), b.tipo === 'RSS' ? 'RSS' : 'PAGINA', String(b.palavrasChave || ''), b.ativa !== false, req.params.id],
+    )
+    const { rows } = await pool.query('SELECT * FROM edital_fonte WHERE id = $1', [req.params.id])
+    res.json(rows[0] || null)
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+app.delete('/api/editais/fontes/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM edital_achado WHERE fonte_id = $1', [req.params.id])
+    await pool.query('DELETE FROM edital_fonte WHERE id = $1', [req.params.id])
+    res.json({ ok: true })
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+// Verifica uma fonte sob demanda (botão "testar/verificar agora")
+app.post('/api/editais/fontes/:id/verificar', async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT * FROM edital_fonte WHERE id = $1', [req.params.id])
+    if (!rows[0]) return res.status(404).json({ error: 'Fonte não encontrada.' })
+    const r = await verificarFonte(rows[0])
+    res.json(r)
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+// Dispara a verificação de todas as fontes agora
+app.post('/api/editais/verificar', async (_req, res) => {
+  try {
+    res.json(await verificarTodasFontes())
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+app.get('/api/editais/achados', async (req, res) => {
+  try {
+    const arquivados = req.query.arquivados === 'true'
+    const { rows } = await pool.query(
+      `SELECT * FROM edital_achado WHERE arquivado = $1 ORDER BY detectado_em DESC LIMIT 200`,
+      [arquivados],
+    )
+    res.json(rows)
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+app.get('/api/editais/resumo', async (_req, res) => {
+  try {
+    const naoLidos = await pool.query('SELECT COUNT(*) FROM edital_achado WHERE lido = FALSE AND arquivado = FALSE')
+    const fontes = await pool.query('SELECT COUNT(*) FROM edital_fonte WHERE ativa = TRUE')
+    res.json({ naoLidos: Number(naoLidos.rows[0].count), fontesAtivas: Number(fontes.rows[0].count) })
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+app.post('/api/editais/achados/:id', async (req, res) => {
+  try {
+    const b = req.body || {}
+    const campos = []
+    const valores = []
+    if (typeof b.lido === 'boolean') { campos.push(`lido = $${campos.length + 1}`); valores.push(b.lido) }
+    if (typeof b.arquivado === 'boolean') { campos.push(`arquivado = $${campos.length + 1}`); valores.push(b.arquivado) }
+    if (!campos.length) return res.json({ ok: true })
+    valores.push(req.params.id)
+    await pool.query(`UPDATE edital_achado SET ${campos.join(', ')} WHERE id = $${valores.length}`, valores)
+    res.json({ ok: true })
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+// Verificação automática diária às 7h (horário do servidor)
+cron.schedule('0 7 * * *', () => {
+  verificarTodasFontes().catch((e) => console.error('Verificação automática de editais falhou:', e.message))
 })
 
 app.get('/api/health', (_req, res) => {
