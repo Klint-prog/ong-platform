@@ -11,10 +11,18 @@ export default function LoginRbac({ onLogin }) {
     event.preventDefault()
     setLoading(true)
     setErro('')
-    const resultado = await autenticarUsuario(form.email, form.senha)
-    setLoading(false)
-    if (!resultado.ok) return setErro(resultado.erro)
-    onLogin?.(resultado.usuario)
+    try {
+      const resultado = await autenticarUsuario(form.email, form.senha)
+      if (!resultado?.ok) {
+        setErro(resultado?.erro || 'Não foi possível entrar.')
+        return
+      }
+      onLogin?.(resultado.usuario)
+    } catch {
+      setErro('Não foi possível conectar ao servidor. Tente novamente.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (

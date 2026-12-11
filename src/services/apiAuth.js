@@ -76,11 +76,16 @@ export function installAuthFetch() {
 }
 
 export async function autenticarNaApi(email, senha) {
-  const response = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, senha }),
-  })
+  let response
+  try {
+    response = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, senha }),
+    })
+  } catch {
+    return { ok: false, erro: 'Não foi possível conectar ao servidor. Tente novamente.' }
+  }
   const dados = await response.json().catch(() => ({}))
   if (response.status === 429) {
     return { ok: false, erro: dados.error || 'Muitas tentativas de login. Aguarde e tente novamente.' }

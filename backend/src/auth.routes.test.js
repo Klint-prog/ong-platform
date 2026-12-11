@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
-import { criarGuard, registrarRotasAuth } from './auth.js'
+import { criarGuard, lerToken, registrarRotasAuth } from './auth.js'
 import { hashSha256Legado } from './passwords.js'
 
 process.env.JWT_SECRET = 'segredo-de-teste-com-32-chars!!'
@@ -48,6 +48,12 @@ async function subir(usuarios) {
   return { server, base: `http://127.0.0.1:${server.address().port}` }
 }
 
+test('cookie de autenticação malformado conta como ausente', async () => {
+  assert.equal(lerToken({ headers: { cookie: 'ong_token=%' } }), '')
+  assert.equal(lerToken({ headers: { cookie: 'ong_token=abc%' } }), '')
+  assert.equal(lerToken({ headers: { cookie: 'outra=1' } }), '')
+})
+
 test('login migra SHA-256, exige token nas rotas privadas e limita tentativas', async (t) => {
   const salt = 'ef'.repeat(16)
   const senha = 'senha-correta'
@@ -80,6 +86,8 @@ test('login migra SHA-256, exige token nas rotas privadas e limita tentativas', 
 
   const semToken = await fetch(`${base}/api/storage`)
   assert.equal(semToken.status, 401)
+  const cookieQuebrado = await fetch(`${base}/api/storage`, { headers: { cookie: 'ong_token=%' } })
+  assert.equal(cookieQuebrado.status, 401)
 
   const errado = await fetch(`${base}/api/auth/login`, {
     method: 'POST',

@@ -15,8 +15,23 @@ export function hashSha256Legado(senha, salt) {
   return crypto.createHash('sha256').update(`${salt}:${String(senha ?? '')}`).digest('hex')
 }
 
+const hashesFicticios = new Map()
+
 export async function hashSenha(senha, rounds = BCRYPT_ROUNDS) {
   return bcrypt.hash(String(senha ?? ''), rounds)
+}
+
+async function trabalhoBcryptEquivalente(senha, rounds) {
+  let hash = hashesFicticios.get(rounds)
+  if (!hash) {
+    hash = await hashSenha('senha-ficticia-nao-utilizavel', rounds)
+    hashesFicticios.set(rounds, hash)
+  }
+  try {
+    await bcrypt.compare(String(senha ?? ''), hash)
+  } catch {
+    // A comparação fictícia só iguala o tempo de uma falha bcrypt.
+  }
 }
 
 /**
@@ -33,6 +48,7 @@ export async function verificarSenha(senhaDigitada, senhaArmazenada, rounds = BC
       const valida = await bcrypt.compare(senha, armazenada)
       return { valida, novoHash: null }
     } catch {
+      await trabalhoBcryptEquivalente(senha, rounds)
       return { valida: false, novoHash: null }
     }
   }
@@ -40,10 +56,16 @@ export async function verificarSenha(senhaDigitada, senhaArmazenada, rounds = BC
   if (armazenada.startsWith(SHA_PREFIX)) {
     const [, salt = '', hash = ''] = armazenada.split('$')
     const calculado = hashSha256Legado(senha, salt)
-    if (!igual(calculado, hash)) return { valida: false, novoHash: null }
+    if (!igual(calculado, hash)) {
+      await trabalhoBcryptEquivalente(senha, rounds)
+      return { valida: false, novoHash: null }
+    }
     return { valida: true, novoHash: await hashSenha(senha, rounds) }
   }
 
-  if (!igual(armazenada, senha)) return { valida: false, novoHash: null }
+  if (!igual(armazenada, senha)) {
+    await trabalhoBcryptEquivalente(senha, rounds)
+    return { valida: false, novoHash: null }
+  }
   return { valida: true, novoHash: await hashSenha(senha, rounds) }
 }

@@ -39,7 +39,13 @@ export function lerToken(req) {
   const bruto = req.headers.cookie || ''
   for (const parte of bruto.split(';')) {
     const [nome, ...resto] = parte.trim().split('=')
-    if (nome === COOKIE) return decodeURIComponent(resto.join('='))
+    if (nome === COOKIE) {
+      try {
+        return decodeURIComponent(resto.join('='))
+      } catch {
+        return ''
+      }
+    }
   }
   return ''
 }
@@ -117,7 +123,12 @@ export function criarGuard(pool) {
     if (!req.path.startsWith('/api')) return next()
     if (PUBLICOS.has(`${req.method} ${req.path}`)) return next()
 
-    const token = lerToken(req)
+    let token = ''
+    try {
+      token = lerToken(req)
+    } catch {
+      token = ''
+    }
     if (!token) return res.status(401).json({ error: 'Não autenticado.' })
 
     let payload
