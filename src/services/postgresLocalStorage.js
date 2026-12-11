@@ -42,7 +42,11 @@ function shouldPersistKey(key) {
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, options)
-  if (!response.ok) throw new Error(await response.text())
+  if (!response.ok) {
+    const error = new Error(await response.text())
+    error.status = response.status
+    throw error
+  }
   return response.json()
 }
 
@@ -65,6 +69,7 @@ async function flushWrites({ keepalive = false } = {}) {
       body: JSON.stringify({ value }),
       keepalive,
     }).catch((error) => {
+      if (error.status === 401) return
       console.error('Falha ao salvar no PostgreSQL:', key, error)
       // Recoloca na fila para nova tentativa no próximo flush
       if (!pendingWrites.has(key)) pendingWrites.set(key, value)
@@ -72,6 +77,7 @@ async function flushWrites({ keepalive = false } = {}) {
     })),
     ...deletes.map((key) => requestJson(`${API_BASE}/storage/${encodeURIComponent(key)}`, { method: 'DELETE', keepalive })
       .catch((error) => {
+        if (error.status === 401) return
         console.error('Falha ao remover do PostgreSQL:', key, error)
         pendingDeletes.add(key)
         notifyStorageFailure()
@@ -124,12 +130,21 @@ export async function hydratePostgresLocalStorage() {
     migrarChavesLegadas()
 
     if (pendingWrites.size) await flushWrites()
+    hydrated = true
   } catch (error) {
+    if (error.status === 401) return
     console.error('PostgreSQL storage indisponível. A aplicação continuará em memória nesta sessão.', error)
     notifyStorageFailure()
-  } finally {
     hydrated = true
   }
+}
+
+export function resetPostgresLocalStorage() {
+  memory.clear()
+  pendingWrites = new Map()
+  pendingDeletes = new Set()
+  hydrated = false
+  if (writeTimer) clearTimeout(writeTimer)
 }
 
 export function installPostgresLocalStorage() {

@@ -15,7 +15,7 @@
 <br/>
 
 <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=white" />
-<img src="https://img.shields.io/badge/Vite-5-646CFF?style=flat-square&logo=vite&logoColor=white" />
+<img src="https://img.shields.io/badge/Vite-6-646CFF?style=flat-square&logo=vite&logoColor=white" />
 <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" />
 <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white" />
 <img src="https://img.shields.io/badge/Nginx-1.27-009639?style=flat-square&logo=nginx&logoColor=white" />
@@ -111,7 +111,7 @@ docker compose up -d --build
 http://localhost:8977
 ```
 
-> 🔑 Login padrão: `admin@suaong.org` / `admin123456`
+O primeiro acesso usa o administrador definido em `ADMIN_EMAIL` e `ADMIN_PASSWORD` no `.env`. A plataforma não publica senha padrão.
 
 ---
 
@@ -146,7 +146,7 @@ Browser
 | `ong-backend` | `node:20-alpine` | — (apenas rede interna, via proxy do Nginx) |
 | `ong-postgres` | `postgres:16-alpine` | `5433` (interna: 5432) |
 
-> ⚠️ **Segurança:** a API do backend ainda não possui autenticação própria — por isso ela **não** é exposta ao host e só responde através do Nginx. Não adicione um mapeamento de porta ao serviço `backend` em ambientes acessíveis pela internet.
+> ⚠️ **Segurança:** a API autentica com JWT (segredo em `JWT_SECRET`, obrigatório para o processo subir). Rotas que leem ou alteram dados da organização exigem o token; `GET /api/health` e o login ficam públicos. O login tem limite de tentativas. A API continua só na rede interna do Docker, atrás do Nginx — não publique a porta do serviço `backend` na internet. Em HTTPS, defina `COOKIE_SECURE=true`.
 
 ---
 
@@ -161,9 +161,17 @@ FRONTEND_PORT=8977
 # Banco de dados
 DB_NAME=ong_platform
 DB_USER=ong
-DB_PASSWORD=ong123
+DB_PASSWORD=troque-esta-senha
 POSTGRES_PORT=5433
+
+# Autenticação (obrigatório)
+JWT_SECRET=troque-por-um-segredo-longo-e-aleatorio
+ADMIN_EMAIL=admin@example.org
+ADMIN_PASSWORD=troque-esta-senha
+COOKIE_SECURE=false
 ```
+
+`JWT_SECRET` assina os tokens. Sem ele o backend encerra na inicialização. `ADMIN_EMAIL` e `ADMIN_PASSWORD` criam o administrador apenas se esse e-mail ainda não existir — inclusive depois de importar contas antigas. Senhas novas usam bcrypt. Hashes antigos em SHA-256 (`sha256$salt$hash`) e senhas que ainda estavam em texto puro são conferidos no login e regravados em bcrypt na hora.
 
 ---
 
@@ -216,7 +224,7 @@ ong-platform/
 | `OPERADOR` | Operação cotidiana com criação e edição limitada, sem exclusões nem administração |
 | `VISUALIZADOR` | Somente leitura nos módulos liberados |
 
-> 🔑 A conta inicial é `admin@suaong.org` / `admin123456`. **Troque a senha no primeiro acesso.** As senhas são armazenadas com hash (SHA-256 + salt); contas antigas em texto puro são migradas automaticamente no primeiro login.
+> A conta inicial vem de `ADMIN_EMAIL` e `ADMIN_PASSWORD`. Não existe senha publicada no repositório. As senhas ficam no banco com bcrypt. No primeiro login bem-sucedido, um hash legado SHA-256 (ou uma senha antiga em texto puro) é substituído por bcrypt.
 
 ---
 
@@ -238,10 +246,11 @@ A plataforma roda em qualquer serviço que suporte Docker:
 O frontend precisa do backend e do PostgreSQL para persistir dados. Suba-os com Docker e rode só o frontend localmente:
 
 ```bash
-# 1. Sobe apenas banco e API (a API fica interna; exponha só em dev se precisar)
+# 1. Copie .env.example para .env e preencha JWT_SECRET, ADMIN_EMAIL e ADMIN_PASSWORD
+# 2. Sobe apenas banco e API (a API fica interna; exponha só em dev se precisar)
 docker compose up -d db backend
 
-# 2. Instala dependências e inicia o Vite (proxy /api → backend na porta 3498)
+# 3. Instala dependências e inicia o Vite (proxy /api → backend na porta 3498)
 npm ci
 npm run dev
 
@@ -267,7 +276,7 @@ Contribuições são muito bem-vindas! Este é um projeto para a comunidade.
 ### Roadmap
 
 - [x] Backend com API REST (Node.js + Express)
-- [ ] Autenticação real com JWT no backend (hoje o RBAC roda no cliente)
+- [x] Autenticação real com JWT no backend (RBAC de tela continua no cliente)
 - [ ] Integração com PIX para doações
 - [ ] Relatórios exportáveis em PDF
 - [ ] Modo escuro

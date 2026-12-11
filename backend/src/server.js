@@ -10,11 +10,32 @@ import { fileURLToPath } from 'url'
 import pg from 'pg'
 import Parser from 'rss-parser'
 import cron from 'node-cron'
+import { criarGuard, exigirJwtSecret, prepararAutenticacao, redigirValorStorage, registrarRotasAuth } from './auth.js'
 
 const { Pool } = pg
 const execFileAsync = promisify(execFile)
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
+
+function carregarArquivoEnv(arquivo) {
+  if (!fs.existsSync(arquivo)) return
+  for (const linha of fs.readFileSync(arquivo, 'utf8').split('\n')) {
+    const limpa = linha.trim()
+    if (!limpa || limpa.startsWith('#')) continue
+    const eq = limpa.indexOf('=')
+    if (eq <= 0) continue
+    const chave = limpa.slice(0, eq).trim()
+    let valor = limpa.slice(eq + 1).trim()
+    if ((valor.startsWith('"') && valor.endsWith('"')) || (valor.startsWith("'") && valor.endsWith("'"))) {
+      valor = valor.slice(1, -1)
+    }
+    if (process.env[chave] === undefined) process.env[chave] = valor
+  }
+}
+
+carregarArquivoEnv(path.resolve(__dirname, '../.env'))
+carregarArquivoEnv(path.resolve(__dirname, '../../.env'))
+exigirJwtSecret()
 
 const PORT = Number(process.env.PORT || 3498)
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.resolve(__dirname, '../uploads')
@@ -145,6 +166,8 @@ async function initDb() {
       item,
     )
   }
+
+  await prepararAutenticacao(pool)
 }
 
 function isOfficeDocument(filename = '', mime = '') {
@@ -274,6 +297,7 @@ const upload = multer({ storage, limits: { fileSize: MAX_FILE_SIZE } })
 const uploadDocumentoCentral = multer({ storage: documentosStorage, limits: { fileSize: MAX_FILE_SIZE } })
 
 const app = express()
+app.set('trust proxy', 1)
 
 // Em produção a API só é acessada pelo Nginx (mesma origem), então CORS
 // aberto é desnecessário e perigoso. Habilite apenas se precisar acessar
@@ -284,6 +308,9 @@ if (process.env.CORS_ORIGIN) {
 
 // 25mb: o módulo Institucional grava a logo como data URL dentro do JSON.
 app.use(express.json({ limit: '25mb' }))
+
+app.use(criarGuard(pool))
+registrarRotasAuth(app, pool)
 
 /* Consulta de CNPJ em fonte pública oficial (BrasilAPI, que espelha os
    dados abertos da Receita Federal). Feita pelo backend para evitar
@@ -544,7 +571,7 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/storage', async (_req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT chave, valor FROM app_storage ORDER BY chave ASC')
-    res.json(Object.fromEntries(rows.map((row) => [row.chave, row.valor])))
+    res.json(Object.fromEntries(rows.map((row) => [row.chave, redigirValorStorage(row.chave, row.valor)])))
   } catch (error) {
     next(error)
   }
@@ -554,7 +581,7 @@ app.get('/api/storage/:key', async (req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT valor FROM app_storage WHERE chave = $1', [req.params.key])
     if (!rows.length) return res.status(404).json({ error: 'Chave não encontrada.' })
-    res.json({ key: req.params.key, value: rows[0].valor })
+    res.json({ key: req.params.key, value: redigirValorStorage(req.params.key, rows[0].valor) })
   } catch (error) {
     next(error)
   }
@@ -562,7 +589,8 @@ app.get('/api/storage/:key', async (req, res, next) => {
 
 app.put('/api/storage/:key', async (req, res, next) => {
   try {
-    const value = typeof req.body?.value === 'string' ? req.body.value : String(req.body?.value ?? '')
+    const bruto = typeof req.body?.value === 'string' ? req.body.value : String(req.body?.value ?? '')
+    const value = redigirValorStorage(req.params.key, bruto)
     const { rows } = await pool.query(
       `INSERT INTO app_storage (chave, valor, atualizado_em)
        VALUES ($1, $2, NOW())

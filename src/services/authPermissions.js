@@ -1,5 +1,6 @@
+import { atualizarPerfil, autenticarNaApi, encerrarSessao, getToken, getUsuarioSessao as lerSessao } from './apiAuth.js'
+
 const USERS_KEY = 'ong_auth_users'
-const AUTH_STORAGE_KEY = 'ong_platform_auth_user'
 
 export const ACOES = [
   { id: 'visualizar', label: 'Ver' },
@@ -198,32 +199,11 @@ function iniciais(nome = '') {
     .join('') || 'U'
 }
 
-function criarAdminPadrao() {
-  return {
-    id: 'admin-root',
-    nome: 'Administrador',
-    email: 'admin@suaong.org',
-    senha: 'admin123456',
-    role: 'ADMIN',
-    ativo: true,
-    cargo: 'Administrador do sistema',
-    telefone: '',
-    inicial: 'AD',
-    cor: '#7c3aed',
-    ultimoAcesso: '',
-    criadoEm: new Date().toISOString(),
-    acessosExtras: {},
-    bloqueios: {},
-    exigirTrocaSenha: true,
-  }
-}
-
 function normalizarUsuario(usuario) {
   return {
     id: usuario.id || gerarId(),
     nome: usuario.nome || 'Usuário',
     email: normalizarEmail(usuario.email),
-    senha: usuario.senha || '123456',
     role: usuario.role || 'VISUALIZADOR',
     ativo: usuario.ativo !== false,
     cargo: usuario.cargo || '',
@@ -240,24 +220,18 @@ function normalizarUsuario(usuario) {
 }
 
 export function listarUsuarios() {
-  if (typeof localStorage === 'undefined') return [criarAdminPadrao()]
+  if (typeof localStorage === 'undefined') return []
   try {
     const parsed = JSON.parse(localStorage.getItem(USERS_KEY) || '[]')
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      const seed = [criarAdminPadrao()]
-      localStorage.setItem(USERS_KEY, JSON.stringify(seed))
-      return seed
-    }
+    if (!Array.isArray(parsed)) return []
     return parsed.map(normalizarUsuario)
   } catch {
-    const seed = [criarAdminPadrao()]
-    localStorage.setItem(USERS_KEY, JSON.stringify(seed))
-    return seed
+    return []
   }
 }
 
 export function salvarUsuarios(usuarios) {
-  const normalizados = (Array.isArray(usuarios) ? usuarios : []).map(normalizarUsuario)
+  const normalizados = (Array.isArray(usuarios) ? usuarios : []).map((usuario) => normalizarUsuario(usuario))
   localStorage.setItem(USERS_KEY, JSON.stringify(normalizados))
   return normalizados
 }
@@ -280,57 +254,8 @@ export function excluirUsuario(id) {
   return next
 }
 
-/* ── Hash de senha ──────────────────────────────────────────
-   As senhas nunca mais são gravadas em texto puro. O formato é
-   "sha256$<salt>$<hash-hex>". Senhas antigas em texto puro são
-   migradas automaticamente para hash no primeiro login válido. */
-
-const HASH_PREFIX = 'sha256$'
-
-function gerarSalt() {
-  const bytes = new Uint8Array(16)
-  crypto.getRandomValues(bytes)
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-async function sha256Hex(texto) {
-  const data = new TextEncoder().encode(texto)
-  const digest = await crypto.subtle.digest('SHA-256', data)
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-export async function hashSenha(senha, salt = gerarSalt()) {
-  const hash = await sha256Hex(`${salt}:${String(senha || '')}`)
-  return `${HASH_PREFIX}${salt}$${hash}`
-}
-
-export async function verificarSenha(senhaDigitada, senhaArmazenada) {
-  const armazenada = String(senhaArmazenada || '')
-  if (!armazenada.startsWith(HASH_PREFIX)) {
-    // Legado: senha em texto puro
-    return { valida: armazenada === String(senhaDigitada || ''), precisaMigrar: armazenada === String(senhaDigitada || '') }
-  }
-  const [, salt] = armazenada.split('$')
-  const recalculada = await hashSenha(senhaDigitada, salt)
-  return { valida: recalculada === armazenada, precisaMigrar: false }
-}
-
 export async function autenticarUsuario(email, senha) {
-  const usuarios = listarUsuarios()
-  const usuario = usuarios.find((item) => normalizarEmail(item.email) === normalizarEmail(email))
-  if (!usuario) return { ok: false, erro: 'Usuário não encontrado.' }
-  if (!usuario.ativo) return { ok: false, erro: 'Usuário inativo. Fale com um administrador.' }
-
-  const { valida, precisaMigrar } = await verificarSenha(senha, usuario.senha)
-  if (!valida) return { ok: false, erro: 'Senha incorreta.' }
-
-  const senhaFinal = precisaMigrar ? await hashSenha(senha) : usuario.senha
-  const atualizado = { ...usuario, senha: senhaFinal, ultimoAcesso: new Date().toISOString() }
-  salvarUsuarios(usuarios.map((item) => String(item.id) === String(usuario.id) ? atualizado : item))
-
-  const sessao = removerSenha(atualizado)
-  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sessao))
-  return { ok: true, usuario: sessao }
+  return autenticarNaApi(email, senha)
 }
 
 export function removerSenha(usuario) {
@@ -340,23 +265,16 @@ export function removerSenha(usuario) {
 }
 
 export function getUsuarioSessao() {
-  try {
-    const salvo = localStorage.getItem(AUTH_STORAGE_KEY)
-    return salvo ? JSON.parse(salvo) : null
-  } catch {
-    localStorage.removeItem(AUTH_STORAGE_KEY)
-    return null
-  }
+  if (!getToken()) return null
+  return lerSessao()
 }
 
-export function salvarUsuarioSessao(usuario) {
-  const safe = removerSenha(usuario)
-  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(safe))
-  return safe
+export async function salvarUsuarioSessao(usuario) {
+  return atualizarPerfil(removerSenha(usuario))
 }
 
 export function limparUsuarioSessao() {
-  localStorage.removeItem(AUTH_STORAGE_KEY)
+  return encerrarSessao()
 }
 
 export function mesclarAcessos(role, extras = {}, bloqueios = {}) {

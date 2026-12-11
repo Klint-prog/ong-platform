@@ -26,6 +26,8 @@ import NovoProjetoPage from './pages/projetos/NovoProjetoPage'
 import { Search, Bell, Settings, ShieldAlert } from 'lucide-react'
 import Configuracoes from './pages/configuracoes/Configuracoes'
 import { primeiroPathPermitido, usuarioPodePath, moduloPorPath, labelPapel, getUsuarioSessao, salvarUsuarioSessao, limparUsuarioSessao } from './services/authPermissions'
+import { getToken } from './services/apiAuth'
+import { hydratePostgresLocalStorage, resetPostgresLocalStorage } from './services/postgresLocalStorage'
 
 const SIDEBAR_COLLAPSED_KEY = 'ong_platform_sidebar_collapsed'
 
@@ -81,8 +83,9 @@ function AppShell({ user, onLogout, onUserUpdate }) {
 
   const avatarInicial = useMemo(() => (perfilDraft?.nome?.charAt(0) || user?.nome?.charAt(0) || 'A'), [perfilDraft?.nome, user?.nome])
 
-  const salvarPerfil = () => {
-    const atualizado = salvarUsuarioSessao({ ...user, ...perfilDraft })
+  const salvarPerfil = async () => {
+    const atualizado = await salvarUsuarioSessao({ ...user, ...perfilDraft })
+    if (!atualizado) return
     onUserUpdate(atualizado)
     setMenuAberto(false)
   }
@@ -183,8 +186,25 @@ function AppShell({ user, onLogout, onUserUpdate }) {
 export default function App() {
   const [user, setUser] = useState(() => getUsuarioSessao())
 
-  const handleLogin = (usuario) => setUser(usuario)
-  const handleLogout = () => { limparUsuarioSessao(); setUser(null) }
+  useEffect(() => {
+    const aoPerderSessao = () => {
+      resetPostgresLocalStorage()
+      setUser(null)
+    }
+    window.addEventListener('ong:unauthorized', aoPerderSessao)
+    return () => window.removeEventListener('ong:unauthorized', aoPerderSessao)
+  }, [])
+
+  const handleLogin = async (usuario) => {
+    await hydratePostgresLocalStorage()
+    if (!getToken()) return
+    setUser(usuario)
+  }
+  const handleLogout = async () => {
+    await limparUsuarioSessao()
+    resetPostgresLocalStorage()
+    setUser(null)
+  }
 
   if (!user) return <Login onLogin={handleLogin} />
   return <BrowserRouter><AppShell user={user} onLogout={handleLogout} onUserUpdate={setUser} /></BrowserRouter>
