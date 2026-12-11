@@ -11,10 +11,18 @@ export default function LoginRbac({ onLogin }) {
     event.preventDefault()
     setLoading(true)
     setErro('')
-    const resultado = await autenticarUsuario(form.email, form.senha)
-    setLoading(false)
-    if (!resultado.ok) return setErro(resultado.erro)
-    onLogin?.(resultado.usuario)
+    try {
+      const resultado = await autenticarUsuario(form.email, form.senha)
+      if (!resultado?.ok) {
+        setErro(resultado?.erro || 'Não foi possível entrar.')
+        return
+      }
+      onLogin?.(resultado.usuario)
+    } catch {
+      setErro('Não foi possível conectar ao servidor. Tente novamente.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -32,7 +40,7 @@ export default function LoginRbac({ onLogin }) {
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 48 }}>
         <div style={{ width: '100%', maxWidth: 380 }} className="animate-fade-up">
-          <div style={{ marginBottom: 40 }}><h1 style={{ fontFamily: 'var(--font-display)', fontSize: 28, fontWeight: 800, color: 'var(--gray-900)', letterSpacing: -.5, marginBottom: 8 }}>Entrar na plataforma</h1><p style={{ fontSize: 14, color: 'var(--gray-400)' }}>Use uma conta cadastrada em Usuários e Permissões.</p></div>
+          <div style={{ marginBottom: 40 }}><h1 style={{ fontFamily: 'var(--font-display)', fontSize: 28, fontWeight: 800, color: 'var(--gray-900)', letterSpacing: -.5, marginBottom: 8 }}>Entrar na plataforma</h1><p style={{ fontSize: 14, color: 'var(--gray-400)' }}>Use o e-mail e a senha definidos pelo administrador da organização.</p></div>
           {erro && <div className="badge badge-red" style={{ width: '100%', justifyContent: 'flex-start', marginBottom: 16, padding: 12 }}><AlertTriangle size={14} /> {erro}</div>}
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             <div className="input-group"><label>E-mail</label><div style={{ position: 'relative' }}><Mail size={15} style={{ position: 'absolute', left: 14, top: '50%', transform: 'translateY(-50%)', color: 'var(--gray-400)' }} /><input type="email" required placeholder="seu@email.com" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} style={{ paddingLeft: 40, '--mod-color': 'var(--green-500)' }} /></div></div>
